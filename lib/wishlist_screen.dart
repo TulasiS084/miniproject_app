@@ -5,17 +5,26 @@ import 'package:firebase_auth/firebase_auth.dart';
 class WishlistScreen extends StatelessWidget {
   const WishlistScreen({super.key});
 
+  // Helper method to handle wishlist item removal
+  Future<void> _removeFromWishlist(String wishlistDocId) async {
+    try {
+      await FirebaseFirestore.instance
+          .collection('wishlist')
+          .doc(wishlistDocId)
+          .delete();
+    } catch (e) {
+      print('Error removing from wishlist: $e');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final userId = FirebaseAuth.instance.currentUser!.uid;
 
     return Scaffold(
-      backgroundColor: Colors.white,
+      backgroundColor: const Color(0xFFEDF4F3),
       appBar: AppBar(
-        title: const Text(
-          'Wishlist',
-          style: TextStyle(color: Colors.black),
-        ),
+        title: const Text('Wishlist', style: TextStyle(color: Colors.black)),
         backgroundColor: Colors.white,
         iconTheme: const IconThemeData(color: Colors.black),
         elevation: 0,
@@ -24,18 +33,39 @@ class WishlistScreen extends StatelessWidget {
         stream: FirebaseFirestore.instance
             .collection('wishlist')
             .where('userId', isEqualTo: userId)
-            .orderBy('timestamp', descending: true)
             .snapshots(),
         builder: (context, snapshot) {
-          if (!snapshot.hasData) {
-            return const Center(
-              child: CircularProgressIndicator(color: Colors.teal),
+          // Handle error state
+          if (snapshot.hasError) {
+            return Center(
+              child: Text(
+                'Error: ${snapshot.error}',
+                style: const TextStyle(color: Colors.red),
+              ),
             );
           }
 
-          final docs = snapshot.data!.docs;
+          // Handle loading state
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const Center(
+              child: CircularProgressIndicator(color: Color(0xFF507B7B)),
+            );
+          }
 
-          if (docs.isEmpty) {
+          // Handle no data
+          if (!snapshot.hasData || snapshot.data == null) {
+            return const Center(
+              child: Text(
+                'Unable to load wishlist',
+                style: TextStyle(color: Colors.grey),
+              ),
+            );
+          }
+
+          final wishlistDocs = snapshot.data!.docs;
+
+          // Handle empty wishlist
+          if (wishlistDocs.isEmpty) {
             return const Center(
               child: Text(
                 'Your wishlist is empty',
@@ -45,57 +75,104 @@ class WishlistScreen extends StatelessWidget {
           }
 
           return ListView.builder(
-            itemCount: docs.length,
+            itemCount: wishlistDocs.length,
             itemBuilder: (context, index) {
-              final wishlistItem = docs[index];
-              final itemId = wishlistItem['itemId'];
+              final wishlistItem = wishlistDocs[index];
+              final itemId =
+                  (wishlistItem.data() as Map<String, dynamic>)['itemId']
+                      as String;
 
-              // Fetch full item details
-              return FutureBuilder<DocumentSnapshot>(
-                future: FirebaseFirestore.instance.collection('items').doc(itemId).get(),
-                builder: (context, snapshot) {
-                  if (!snapshot.hasData) return const SizedBox();
-                  final item = snapshot.data!;
+              print('Fetching item details for itemId: $itemId');
 
-                  // Image URL fallback
-                  final rawUrl = item['imageUrl'];
-                  final imageUrl = (rawUrl != null && rawUrl.toString().isNotEmpty)
-                      ? rawUrl.toString()
-                      : 'https://via.placeholder.com/150';
+              return StreamBuilder<DocumentSnapshot>(
+                stream: FirebaseFirestore.instance
+                    .collection('items')
+                    .doc(itemId)
+                    .snapshots(),
+                builder: (context, itemSnapshot) {
+                  if (itemSnapshot.connectionState == ConnectionState.waiting) {
+                    return const SizedBox(
+                      height: 100,
+                      child: Center(
+                        child: CircularProgressIndicator(color: Colors.teal),
+                      ),
+                    );
+                  }
 
-                  // Type fallback
-                  final type = (item['type'] ?? item['category'] ?? 'No Type').toString();
+                  if (!itemSnapshot.hasData) {
+                    print('No data found for itemId: $itemId');
+                    return const SizedBox();
+                  }
+
+                  if (!itemSnapshot.data!.exists) {
+                    print('Item does not exist for itemId: $itemId');
+                    // Clean up wishlist entry for non-existent item
+                    wishlistItem.reference.delete();
+                    return const SizedBox();
+                  }
+
+                  final itemData =
+                      itemSnapshot.data!.data() as Map<String, dynamic>;
+                  final imageUrl = itemData['imageUrl'] ?? '';
+                  final name = itemData['name'] ?? 'Unnamed';
+                  final type =
+                      itemData['type'] ?? itemData['category'] ?? 'No Type';
+                  final price = itemData['price'] ?? 0;
 
                   return Card(
                     color: Colors.white,
                     elevation: 2,
-                    margin: const EdgeInsets.symmetric(vertical: 6, horizontal: 12),
+                    margin: const EdgeInsets.symmetric(
+                      vertical: 6,
+                      horizontal: 12,
+                    ),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: ListTile(
                       leading: ClipRRect(
                         borderRadius: BorderRadius.circular(6),
-                        child: Image.network(
-                          imageUrl,
+                        child: SizedBox(
                           width: 50,
                           height: 50,
-                          fit: BoxFit.cover,
-                          errorBuilder: (context, error, stackTrace) => Container(
-                            width: 50,
-                            height: 50,
-                            color: Colors.grey[300],
-                            child: const Icon(Icons.image_not_supported, color: Colors.grey),
-                          ),
+                          child: imageUrl.isNotEmpty
+                              ? Image.network(
+                                  imageUrl,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (context, error, stackTrace) =>
+                                      const Icon(
+                                        Icons.image_not_supported,
+                                        color: Colors.grey,
+                                      ),
+                                )
+                              : Container(
+                                  color: Colors.grey[300],
+                                  child: const Icon(
+                                    Icons.image,
+                                    color: Colors.grey,
+                                  ),
+                                ),
                         ),
                       ),
                       title: Text(
-                        item['name'] ?? 'Unnamed',
-                        style: const TextStyle(color: Colors.black, fontWeight: FontWeight.w600),
+                        name,
+                        style: const TextStyle(
+                          color: Colors.black,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                       subtitle: Text(
-                        '$type • ₹${item['price'] ?? 0}',
+                        '$type • ₹$price',
                         style: const TextStyle(color: Colors.grey),
+                      ),
+                      trailing: IconButton(
+                        icon: const Icon(
+                          Icons.delete_outline,
+                          color: Colors.red,
+                        ),
+                        onPressed: () async {
+                          await wishlistItem.reference.delete();
+                        },
                       ),
                     ),
                   );

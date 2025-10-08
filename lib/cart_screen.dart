@@ -5,18 +5,26 @@ import 'package:firebase_auth/firebase_auth.dart';
 class CartScreen extends StatelessWidget {
   const CartScreen({super.key});
 
+  // Helper method to handle cart item removal
+  Future<void> _removeFromCart(String cartDocId) async {
+    try {
+      await FirebaseFirestore.instance
+          .collection('cart')
+          .doc(cartDocId)
+          .delete();
+    } catch (e) {
+      print('Error removing from cart: $e');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final userId = FirebaseAuth.instance.currentUser!.uid;
 
     return Scaffold(
-      backgroundColor: const Color(0xFF507B7B), // soft teal background
+      backgroundColor: const Color(0xFFEDF4F3),
       appBar: AppBar(
-        title: const Text(
-          'My Cart',
-          style: TextStyle(color: Colors.black),
-        ),
-        centerTitle: true,
+        title: const Text('My Cart', style: TextStyle(color: Colors.black)),
         backgroundColor: Colors.white,
         iconTheme: const IconThemeData(color: Colors.black),
         elevation: 0,
@@ -25,85 +33,170 @@ class CartScreen extends StatelessWidget {
         stream: FirebaseFirestore.instance
             .collection('cart')
             .where('userId', isEqualTo: userId)
-            .orderBy('timestamp', descending: true)
             .snapshots(),
         builder: (context, snapshot) {
-          if (!snapshot.hasData) {
+          // Handle error state
+          if (snapshot.hasError) {
+            return Center(
+              child: Text(
+                'Error: ${snapshot.error}',
+                style: const TextStyle(color: Colors.red),
+              ),
+            );
+          }
+
+          // Handle loading state
+          if (snapshot.connectionState == ConnectionState.waiting) {
             return const Center(
               child: CircularProgressIndicator(color: Color(0xFF507B7B)),
             );
           }
 
-          final cartDocs = snapshot.data!.docs;
-
-          if (cartDocs.isEmpty) {
+          if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
             return const Center(
               child: Text(
                 '🛒 Your cart is empty',
-                style: TextStyle(color: Colors.white, fontSize: 18),
+                style: TextStyle(
+                  color: Color(0xFF507B7B),
+                  fontSize: 18,
+                  fontWeight: FontWeight.w500,
+                ),
               ),
             );
           }
 
           return ListView.builder(
             padding: const EdgeInsets.all(12),
-            itemCount: cartDocs.length,
+            itemCount: snapshot.data!.docs.length,
             itemBuilder: (context, index) {
-              final cartItem = cartDocs[index];
-              final itemId = cartItem['itemId'];
+              final cartItem = snapshot.data!.docs[index];
+              final itemId = cartItem.get('itemId');
+              final quantity = cartItem.get('quantity') ?? 1;
 
               return FutureBuilder<DocumentSnapshot>(
-                future: FirebaseFirestore.instance.collection('items').doc(itemId).get(),
+                future: FirebaseFirestore.instance
+                    .collection('items')
+                    .doc(itemId)
+                    .get(),
                 builder: (context, itemSnapshot) {
-                  if (!itemSnapshot.hasData) return const SizedBox();
+                  if (itemSnapshot.connectionState == ConnectionState.waiting) {
+                    return const Card(
+                      child: ListTile(
+                        title: Text('Loading...'),
+                        leading: CircularProgressIndicator(),
+                      ),
+                    );
+                  }
 
-                  final item = itemSnapshot.data!;
+                  if (!itemSnapshot.hasData) {
+                    print('No data found for itemId: $itemId');
+                    return const SizedBox();
+                  }
+
+                  if (!itemSnapshot.data!.exists) {
+                    print('Item does not exist for itemId: $itemId');
+                    // Clean up cart entry for non-existent item
+                    cartItem.reference.delete();
+                    return const SizedBox();
+                  }
+
+                  final itemData = itemSnapshot.data!.data() as Map<String, dynamic>;
+                  final imageUrl = itemData['imageUrl'] ?? '';
+                  final name = itemData['name'] ?? 'Unnamed';
+                  final type = itemData['type'] ?? itemData['category'] ?? 'No Type';
+                  final price = itemData['price'] ?? 0;
+
                   return Card(
                     color: Colors.white,
-                    elevation: 3,
+                    elevation: 2,
+                    margin: const EdgeInsets.symmetric(vertical: 6, horizontal: 12),
                     shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: BorderRadius.circular(8),
                     ),
-                    margin: const EdgeInsets.symmetric(vertical: 6),
                     child: ListTile(
-                      contentPadding:
-                          const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                      leading: item['imageUrl'] != null
-                          ? ClipRRect(
-                              borderRadius: BorderRadius.circular(8),
-                              child: Image.network(
-                                item['imageUrl'],
-                                width: 50,
-                                height: 50,
-                                fit: BoxFit.cover,
-                              ),
-                            )
-                          : const Icon(Icons.image, color: Colors.grey),
-                      title: Text(
-                        item['name'],
-                        style: const TextStyle(
-                          color: Colors.black87,
-                          fontWeight: FontWeight.w600,
+                      leading: ClipRRect(
+                        borderRadius: BorderRadius.circular(6),
+                        child: SizedBox(
+                          width: 50,
+                          height: 50,
+                          child: imageUrl.isNotEmpty
+                              ? Image.network(
+                                  imageUrl,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (context, error, stackTrace) =>
+                                      const Icon(
+                                        Icons.image_not_supported,
+                                        color: Colors.grey,
+                                      ),
+                                )
+                              : Container(
+                                  color: Colors.grey[300],
+                                  child: const Icon(
+                                    Icons.image_not_supported,
+                                    color: Colors.grey,
+                                  ),
+                                ),
                         ),
                       ),
-                      subtitle: Text(
-                        '${item['type'] ?? item['category']} • ₹${item['price']}',
-                        style: const TextStyle(color: Colors.grey),
+                      title: Text(
+                        name,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFF3A5F5F),
+                        ),
                       ),
-                      trailing: IconButton(
-                        icon: const Icon(Icons.delete, color: Colors.redAccent),
-                        onPressed: () {
-                          FirebaseFirestore.instance
-                              .collection('cart')
-                              .doc(cartItem.id)
-                              .delete();
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Item removed from cart'),
-                              backgroundColor: Color(0xFF507B7B),
+                      subtitle: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '$type • ₹$price',
+                            style: const TextStyle(color: Colors.grey),
+                          ),
+                          Text(
+                            'Quantity: $quantity',
+                            style: const TextStyle(
+                              color: Color(0xFF507B7B),
+                              fontWeight: FontWeight.w500,
                             ),
-                          );
-                        },
+                          ),
+                        ],
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          // Quantity controls
+                          IconButton(
+                            icon: const Icon(
+                              Icons.remove_circle_outline,
+                              color: Color(0xFF507B7B),
+                            ),
+                            onPressed: () async {
+                              if (quantity > 1) {
+                                await cartItem.reference
+                                    .update({'quantity': quantity - 1});
+                              }
+                            },
+                          ),
+                          Text('$quantity'),
+                          IconButton(
+                            icon: const Icon(
+                              Icons.add_circle_outline,
+                              color: Color(0xFF507B7B),
+                            ),
+                            onPressed: () async {
+                              await cartItem.reference
+                                  .update({'quantity': quantity + 1});
+                            },
+                          ),
+                          // Delete button
+                          IconButton(
+                            icon: const Icon(
+                              Icons.delete_outline,
+                              color: Colors.red,
+                            ),
+                            onPressed: () => _removeFromCart(cartItem.id),
+                          ),
+                        ],
                       ),
                     ),
                   );
